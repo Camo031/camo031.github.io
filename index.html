@@ -200,6 +200,10 @@ footer .copyright-line {
 @media (min-width: 769px){
   .fun-button.mobile { display: none !important; }
 }
+
+/* Lightbox swipe: let the page handle vertical scroll/zoom, we handle sideways */
+#lightbox, #lightboxOverlay { touch-action: pan-y pinch-zoom; }
+#lightbox .lb-outerContainer { will-change: transform; }
 </style>
 </head>
 
@@ -300,22 +304,120 @@ contactBtn.onclick = () => {
 };
 
 /* ---------- Swipe between photos in the lightbox (mobile) ---------- */
+// The photo follows your finger, then slides off while the next one slides in.
+// Only CSS transforms are animated, so the phone's GPU runs it at the screen's
+// full refresh rate (120Hz on phones that support it).
 lightbox.option({ wrapAround: true }); // swiping past the last photo loops to the first
-let swipeX = null, swipeY = null;
-document.addEventListener("touchstart", (e) => {
-  if (!e.target.closest("#lightbox") || e.touches.length > 1) { swipeX = null; return; }
-  swipeX = e.touches[0].clientX;
-  swipeY = e.touches[0].clientY;
-}, { passive: true });
-document.addEventListener("touchend", (e) => {
-  if (swipeX === null) return;
-  const dx = e.changedTouches[0].clientX - swipeX;
-  const dy = e.changedTouches[0].clientY - swipeY;
-  swipeX = null;
-  if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) return; // not a sideways swipe
-  const btn = document.querySelector(dx < 0 ? "#lightbox .lb-next" : "#lightbox .lb-prev");
-  if (btn && getComputedStyle(btn).display !== "none") btn.click();
-}, { passive: true });
+(() => {
+  const SLIDE_MS = 220;
+  const EASE = "cubic-bezier(0.22, 0.61, 0.36, 1)";
+  let startX = 0, startY = 0, lastX = 0, lastT = 0, velocity = 0;
+  let tracking = false, dragging = false, busy = false, frame = 0, suppressClickUntil = 0;
+
+  const box = () => document.querySelector("#lightbox .lb-outerContainer");
+  const setX = (el, x, animate) => {
+    el.style.transition = animate ? `transform ${SLIDE_MS}ms ${EASE}, opacity ${SLIDE_MS}ms ${EASE}` : "none";
+    el.style.transform = x ? `translate3d(${x}px,0,0)` : "";
+    el.style.opacity = x ? String(Math.max(0.35, 1 - Math.abs(x) / window.innerWidth)) : "";
+  };
+  const afterSlide = (el, fn) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; el.removeEventListener("transitionend", finish); fn(); } };
+    el.addEventListener("transitionend", finish);
+    setTimeout(finish, SLIDE_MS + 80); // in case transitionend never fires
+  };
+
+  // When the viewer opens or closes, put the photo back in place.
+  const origStart = lightbox.start, origEnd = lightbox.end, origShow = lightbox.showImage;
+  lightbox.start = function () { const el = box(); if (el) setX(el, 0, false); busy = false; return origStart.apply(this, arguments); };
+  lightbox.end = function () { const el = box(); if (el) setX(el, 0, false); busy = false; return origEnd.apply(this, arguments); };
+
+  // Swiped-in photo: start it off-screen on the opposite side and slide it to the center.
+  let incomingFrom = 0, savedDurations = null;
+  lightbox.showImage = function () {
+    const result = origShow.apply(this, arguments);
+    if (savedDurations) { Object.assign(this.options, savedDurations); savedDurations = null; }
+    const el = box();
+    if (incomingFrom && el) {
+      setX(el, incomingFrom, false);
+      void el.offsetWidth; // apply the start position before animating
+      setX(el, 0, true);
+      incomingFrom = 0;
+      afterSlide(el, () => { busy = false; });
+    }
+    return result;
+  };
+
+  const goTo = (dir, el) => {
+    // dir = 1 for next, -1 for previous
+    const btn = document.querySelector(dir > 0 ? "#lightbox .lb-next" : "#lightbox .lb-prev");
+    if (!btn || getComputedStyle(btn).display === "none") { setX(el, 0, true); return; }
+    busy = true;
+    const w = window.innerWidth;
+    setX(el, -dir * w, true); // slide current photo out
+    afterSlide(el, () => {
+      // Skip the viewer's slow resize/fade so the new photo appears straight away.
+      const o = lightbox.options;
+      savedDurations = { resizeDuration: o.resizeDuration, imageFadeDuration: o.imageFadeDuration };
+      o.resizeDuration = 0; o.imageFadeDuration = 0;
+      incomingFrom = dir * w;
+      setX(el, incomingFrom, false);
+      btn.click();
+      setTimeout(() => { if (busy) { busy = false; incomingFrom = 0; setX(el, 0, false); } }, 4000); // safety net
+    });
+  };
+
+  document.addEventListener("touchstart", (e) => {
+    tracking = false;
+    if (busy || !e.target.closest("#lightbox, #lightboxOverlay") || e.touches.length > 1) return;
+    if (window.visualViewport && window.visualViewport.scale > 1.01) return; // zoomed in: let them pan
+    tracking = true; dragging = false;
+    startX = lastX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    lastT = performance.now(); velocity = 0;
+  }, { passive: true });
+
+  document.addEventListener("touchmove", (e) => {
+    if (!tracking) return;
+    if (e.touches.length > 1) { tracking = false; const el = box(); if (el) setX(el, 0, true); return; }
+    const x = e.touches[0].clientX, y = e.touches[0].clientY;
+    const dx = x - startX, dy = y - startY;
+    if (!dragging) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) { tracking = false; return; } // vertical: ignore
+      dragging = true;
+    }
+    e.preventDefault();
+    const now = performance.now();
+    velocity = (x - lastX) / Math.max(1, now - lastT);
+    lastX = x; lastT = now;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => { const el = box(); if (el) setX(el, dx, false); });
+  }, { passive: false });
+
+  const endDrag = (e) => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    cancelAnimationFrame(frame);
+    suppressClickUntil = performance.now() + 400;
+    const el = box(); if (!el) return;
+    const dx = (e.changedTouches[0] ? e.changedTouches[0].clientX : lastX) - startX;
+    const far = Math.abs(dx) > window.innerWidth * 0.25;
+    const flick = Math.abs(dx) > 30 && Math.abs(velocity) > 0.4 && Math.sign(velocity) === Math.sign(dx);
+    if (e.type === "touchend" && (far || flick)) goTo(dx < 0 ? 1 : -1, el);
+    else setX(el, 0, true); // not far enough: snap back
+  };
+  document.addEventListener("touchend", endDrag, { passive: true });
+  document.addEventListener("touchcancel", endDrag, { passive: true });
+
+  // Stop the end of a swipe from counting as a tap (which could close the viewer).
+  document.addEventListener("click", (e) => {
+    if (e.isTrusted && performance.now() < suppressClickUntil && e.target.closest("#lightbox, #lightboxOverlay")) {
+      e.preventDefault(); e.stopPropagation();
+    }
+  }, true);
+})();
 
 /* ---------- Fun Mode ---------- */
 const physicsGalleryEl = document.getElementById("physics-gallery");
