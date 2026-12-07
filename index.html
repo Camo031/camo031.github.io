@@ -299,6 +299,24 @@ contactBtn.onclick = () => {
   }, 500);
 };
 
+/* ---------- Swipe between photos in the lightbox (mobile) ---------- */
+lightbox.option({ wrapAround: true }); // swiping past the last photo loops to the first
+let swipeX = null, swipeY = null;
+document.addEventListener("touchstart", (e) => {
+  if (!e.target.closest("#lightbox") || e.touches.length > 1) { swipeX = null; return; }
+  swipeX = e.touches[0].clientX;
+  swipeY = e.touches[0].clientY;
+}, { passive: true });
+document.addEventListener("touchend", (e) => {
+  if (swipeX === null) return;
+  const dx = e.changedTouches[0].clientX - swipeX;
+  const dy = e.changedTouches[0].clientY - swipeY;
+  swipeX = null;
+  if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) return; // not a sideways swipe
+  const btn = document.querySelector(dx < 0 ? "#lightbox .lb-next" : "#lightbox .lb-prev");
+  if (btn && getComputedStyle(btn).display !== "none") btn.click();
+}, { passive: true });
+
 /* ---------- Fun Mode ---------- */
 const physicsGalleryEl = document.getElementById("physics-gallery");
 const funTopBar = document.getElementById("fun-top-bar");
