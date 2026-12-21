@@ -27,18 +27,58 @@ jobs:
       
       - name: Generate thumbnails
         run: |
+          # Only (re)make a thumbnail when it is missing or its photo was
+          # committed more recently, so unchanged thumbnails are left alone.
           for img in photos/*; do
             if [ -f "$img" ]; then
               filename=$(basename "$img")
+              thumb="thumbnails/$filename"
+              if [ -f "$thumb" ]; then
+                photo_time=$(git log -1 --format=%ct -- "$img")
+                thumb_time=$(git log -1 --format=%ct -- "$thumb")
+                if [ -n "$thumb_time" ] && [ "$photo_time" -le "$thumb_time" ]; then
+                  continue
+                fi
+              fi
               echo "Processing: $filename"
-              convert "$img" -resize 75% -quality 85 "thumbnails/$filename"
+              convert "$img" -resize 75% -quality 85 "$thumb"
+            fi
+          done
+
+      - name: Remove thumbnails of deleted photos
+        run: |
+          for thumb in thumbnails/*; do
+            if [ -f "$thumb" ] && [ ! -f "photos/$(basename "$thumb")" ]; then
+              echo "Removing: $thumb"
+              git rm -q "$thumb"
             fi
           done
       
+      - name: Record photo dates for the timeline
+        run: |
+          # The date the lab scanned each photo, read from its EXIF data.
+          # Corrections to real shoot dates go in _data/timeline_dates.yml.
+          mkdir -p _data
+          {
+            echo "{"
+            sep=""
+            for img in photos/*; do
+              [ -f "$img" ] || continue
+              d=$(identify -format '%[EXIF:DateTimeOriginal]' "$img" 2>/dev/null | head -c 10)
+              [ -n "$d" ] || d=$(identify -format '%[EXIF:DateTime]' "$img" 2>/dev/null | head -c 10)
+              if [ -n "$d" ]; then
+                printf '%s  "%s": "%s"' "$sep" "$(basename "$img")" "${d//:/-}"
+                sep=$',\n'
+              fi
+            done
+            echo
+            echo "}"
+          } > _data/photo_dates.json
+
       - name: Check for changes
         id: check_changes
         run: |
-          git add thumbnails/
+          git add thumbnails/ _data/photo_dates.json
           if git diff --staged --quiet; then
             echo "has_changes=false" >> $GITHUB_OUTPUT
           else

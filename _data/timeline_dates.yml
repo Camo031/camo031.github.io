@@ -1,0 +1,15 @@
+# Timeline dates
+#
+# The timeline places each photo on the date the lab scanned it (read from the
+# photo when it is uploaded). To move a roll, or one photo, to the day or month
+# you actually shot it, add a line below:
+#
+#   "<start of the file name>": "YYYY-MM-DD"     (a day)
+#   "<start of the file name>": "YYYY-MM"        (just the month)
+#
+# A roll's photos share the first 8 digits of their file names, e.g.
+# "00021893". The longest match wins, so you can still move a single photo by
+# using its whole file name. Keep the quotes around both sides.
+
+# The 24 photos uploaded Nov 29, 2026 (no date in the files):
+"000955": "2026-08"
