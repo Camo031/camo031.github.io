@@ -75,10 +75,25 @@ jobs:
             echo "}"
           } > _data/photo_dates.json
 
+      - name: Record thumbnail sizes
+        run: |
+          # Lets the page reserve space for each photo and load it on scroll.
+          {
+            echo "{"
+            sep=""
+            for thumb in thumbnails/*; do
+              [ -f "$thumb" ] || continue
+              printf '%s  "%s": [%s]' "$sep" "$(basename "$thumb")" "$(identify -format '%w, %h' "$thumb")"
+              sep=$',\n'
+            done
+            echo
+            echo "}"
+          } > _data/photo_sizes.json
+
       - name: Check for changes
         id: check_changes
         run: |
-          git add thumbnails/ _data/photo_dates.json
+          git add thumbnails/ _data/photo_dates.json _data/photo_sizes.json
           if git diff --staged --quiet; then
             echo "has_changes=false" >> $GITHUB_OUTPUT
           else

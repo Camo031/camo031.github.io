@@ -9,15 +9,30 @@ layout: null
 <title>lethcoe.art</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
+<meta name="description" content="35mm film photography from the Pacific Northwest by Camden Lethcoe.">
+<link rel="canonical" href="https://lethcoe.art/">
+
+<!-- Link previews (the image is preview.jpg, 1200x630) -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="lethcoe.art">
+<meta property="og:url" content="https://lethcoe.art/">
+<meta property="og:title" content="Camden Lethcoe | film photography">
+<meta property="og:description" content="35mm film photography from the Pacific Northwest by Camden Lethcoe.">
+<meta property="og:image" content="https://lethcoe.art/preview.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Golden larches and rocky peaks above a mountain lake">
+<meta name="twitter:card" content="summary_large_image">
+
 <!-- Favicon -->
 <link rel="icon" type="image/png" href="/favicon.png">
 
 <!-- Lightbox -->
 <link href="https://cdnjs.cloudflare.com/ajax/libs/lightbox2/2.11.3/css/lightbox.min.css" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/lightbox2/2.11.3/js/lightbox-plus-jquery.min.js"></script>
 
 <!-- Matter.js -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
 
 <style>
 body {
@@ -64,6 +79,8 @@ h1 a:hover, #return-btn:hover { color: #fff; }
 .gallery a { display: block; width: 100%; break-inside: avoid; }
 .gallery img { 
   width: 100%; 
+  height: auto;
+  background: #1a1a1a; /* placeholder until the photo loads */
   display: block; 
   transition: transform 0.15s ease-out, box-shadow 0.15s ease-out;
   user-select: none;
@@ -404,6 +421,8 @@ footer .copyright-line {
 #tl-grid a { display: block; break-inside: avoid; margin-bottom: 6px; }
 #tl-grid img {
   width: 100%;
+  height: auto;
+  background: #111;
   display: block;
   user-select: none;
   -webkit-user-select: none;
@@ -443,7 +462,8 @@ footer .copyright-line {
 {% assign photos = site.static_files | where_exp:"f","f.path contains '/photos/'" %}
 {% for photo in photos %}
   <a href="{{ photo.path }}" data-lightbox="portfolio" data-name="{{ photo.name }}">
-    <img src="{{ photo.path | replace:'/photos/','/thumbnails/' }}">
+    {%- assign size = site.data.photo_sizes[photo.name] %}
+    <img loading="lazy" decoding="async"{% if size %} width="{{ size[0] }}" height="{{ size[1] }}"{% endif %} src="{{ photo.path | replace:'/photos/','/thumbnails/' }}">
   </a>
 {% endfor %}
 </div>
@@ -489,6 +509,8 @@ footer .copyright-line {
   </span>
 </footer>
 
+<!-- Loaded down here so the page can show up first -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lightbox2/2.11.3/js/lightbox-plus-jquery.min.js"></script>
 <script>
 /* ---------- Year ---------- */
 document.getElementById("y").textContent = new Date().getFullYear();
@@ -802,7 +824,8 @@ function startFunMode() {
     const initialVelY = hasInitialVelocity ? (Math.random()-0.5)*4 : 0;
 
     // Scale so the image's shorter side matches the circle, whatever its pixel size.
-    const shortSide = Math.min(imgEl.naturalWidth, imgEl.naturalHeight) || 400;
+    const shortSide = Math.min(imgEl.naturalWidth || +imgEl.getAttribute("width"),
+                               imgEl.naturalHeight || +imgEl.getAttribute("height")) || 400;
     const scale = size / shortSide;
 
     const body = Bodies.circle(x, y, size/2, {
@@ -904,10 +927,13 @@ const TIMELINE_DATES = {{ site.data.timeline_dates | jsonify }} || {};
       if (!d) return;
       if (!map.has(d.key)) map.set(d.key, { date: d, photos: [] });
       const img = a.querySelector("img");
+      // Off-screen thumbnails may not be loaded yet, so use their recorded size.
+      const w = +img.getAttribute("width") || img.naturalWidth || 600;
+      const h = +img.getAttribute("height") || img.naturalHeight || 400;
       map.get(d.key).photos.push({
         thumb: img.getAttribute("src"),
         full: a.getAttribute("href"),
-        ratio: img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1.5
+        w, h, ratio: w / h
       });
     });
     return [...map.values()].sort((a, b) => a.date.t - b.date.t);
@@ -1351,6 +1377,8 @@ const TIMELINE_DATES = {{ site.data.timeline_dates | jsonify }} || {};
       a.href = ph.full;
       a.dataset.lightbox = "tl-" + g.date.key;
       const img = document.createElement("img");
+      img.width = ph.w;
+      img.height = ph.h;
       img.src = ph.thumb;
       img.alt = "";
       img.decoding = "async";
