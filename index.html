@@ -218,9 +218,53 @@ footer .copyright-line {
   .fun-button.mobile { display: none !important; }
 }
 
-/* Lightbox swipe: let the page handle vertical scroll/zoom, we handle sideways */
-#lightbox, #lightboxOverlay { touch-action: pan-y pinch-zoom; }
+/* ---------- Photo viewer on touch screens ---------- */
+/* Pinned to the screen and centered, wherever the page behind is scrolled to.
+   Swipes, pinches and pans are handled in the script below. */
 #lightbox .lb-outerContainer { will-change: transform; }
+.touch #lightbox, .touch #lightboxOverlay { touch-action: none; }
+.touch #lightboxOverlay {
+  position: fixed;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+}
+.touch #lightbox {
+  position: fixed;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.touch #lightbox .lb-outerContainer {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  translate: -50% -50%; /* separate from transform, which the swipe uses */
+  overflow: visible !important;
+  background: none;
+}
+.touch #lightbox .lb-container { will-change: transform; }
+.touch #lightbox .lb-image {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Count and close button along the bottom. */
+.touch #lightbox .lb-dataContainer {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100% !important;
+  box-sizing: border-box;
+  padding: 10px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+}
+/* No arrows: a tap counts as a hover that never ends, which left them stuck on. */
+.touch #lightbox .lb-nav { visibility: hidden !important; pointer-events: none !important; }
 
 /* ---------- Timeline ---------- */
 :root {
@@ -563,18 +607,34 @@ contactBtn.onclick = () => {
   }, 500);
 };
 
-/* ---------- Swipe between photos in the lightbox (mobile) ---------- */
-// The photo follows your finger, then slides off while the next one slides in.
+/* ---------- Photo viewer gestures (touch) ---------- */
+// Swipe changes photo; pinch or double tap zooms; drag moves around a zoomed photo.
 // Only CSS transforms are animated, so the phone's GPU runs it at the screen's
 // full refresh rate (120Hz on phones that support it).
 lightbox.option({ wrapAround: true }); // swiping past the last photo loops to the first
+
+// "touch" on <html> turns on the touch layout; it follows what was last used.
+(() => {
+  const root = document.documentElement;
+  root.classList.toggle("touch", matchMedia("(pointer: coarse)").matches);
+  document.addEventListener("pointerdown", e => root.classList.toggle("touch", e.pointerType === "touch"), true);
+})();
+
 (() => {
   const SLIDE_MS = 220;
   const EASE = "cubic-bezier(0.22, 0.61, 0.36, 1)";
-  let startX = 0, startY = 0, lastX = 0, lastT = 0, velocity = 0;
-  let tracking = false, dragging = false, busy = false, frame = 0, suppressClickUntil = 0;
+  const MAX_ZOOM = 4, TAP_ZOOM = 2.5;
+  let mode = null;            // "swipe", "pan", "pinch", or null
+  let startX = 0, startY = 0, lastX = 0, lastY = 0, lastT = 0, vx = 0, vy = 0;
+  let dragging = false, busy = false, frame = 0, suppressClickUntil = 0, lastTap = null;
+  const zoom = { s: 1, x: 0, y: 0 };
+  let pinch = null, panFrom = null;
 
+  const viewer = () => document.getElementById("lightbox");
   const box = () => document.querySelector("#lightbox .lb-outerContainer");
+  const inner = () => document.querySelector("#lightbox .lb-container");
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
   const setX = (el, x, animate) => {
     el.style.transition = animate ? `transform ${SLIDE_MS}ms ${EASE}, opacity ${SLIDE_MS}ms ${EASE}` : "none";
     el.style.transform = x ? `translate3d(${x}px,0,0)` : "";
@@ -587,14 +647,54 @@ lightbox.option({ wrapAround: true }); // swiping past the last photo loops to t
     setTimeout(finish, SLIDE_MS + 80); // in case transitionend never fires
   };
 
+  /* Zoom: the photo is scaled and moved around the center of the screen. */
+  const drawZoom = (ms) => {
+    const el = inner(); if (!el) return;
+    el.style.transition = ms ? `transform ${ms}ms ${EASE}` : "none";
+    el.style.transform = zoom.s === 1 && !zoom.x && !zoom.y ? "" : `translate3d(${zoom.x}px,${zoom.y}px,0) scale(${zoom.s})`;
+  };
+  const resetZoom = (ms) => { zoom.s = 1; zoom.x = zoom.y = 0; drawZoom(ms); };
+  const limits = (s) => {
+    const el = box(), v = viewer();
+    return { x: Math.max(0, (el.offsetWidth * s - v.clientWidth) / 2), y: Math.max(0, (el.offsetHeight * s - v.clientHeight) / 2) };
+  };
+  // Past an edge, movement is resisted rather than stopped.
+  const band = (v, m) => Math.abs(v) <= m ? v : Math.sign(v) * (m + (Math.abs(v) - m) * 0.3);
+  const fromCenter = (x, y) => { const v = viewer(); return { x: x - v.clientWidth / 2, y: y - v.clientHeight / 2 }; };
+  // Scale to s keeping the point p of the photo under the finger.
+  const zoomTo = (s, p, ms) => {
+    const wx = (p.x - zoom.x) / zoom.s, wy = (p.y - zoom.y) / zoom.s, m = limits(s);
+    zoom.s = s;
+    zoom.x = clamp(p.x - wx * s, -m.x, m.x);
+    zoom.y = clamp(p.y - wy * s, -m.y, m.y);
+    drawZoom(ms);
+  };
+  const settle = (ms) => {
+    if (zoom.s < 1.05) { resetZoom(ms); return; }
+    const m = limits(zoom.s);
+    zoom.x = clamp(zoom.x, -m.x, m.x);
+    zoom.y = clamp(zoom.y, -m.y, m.y);
+    drawZoom(ms);
+  };
+
+  // If the page itself was pinch-zoomed, bring it back to normal so the viewer fits.
+  const resetPageZoom = () => {
+    if (!window.visualViewport || window.visualViewport.scale < 1.01) return;
+    const meta = document.querySelector('meta[name="viewport"]'), was = meta.content;
+    meta.content = was + ", maximum-scale=1";
+    setTimeout(() => { meta.content = was; }, 300);
+  };
+
   // When the viewer opens or closes, put the photo back in place.
+  const putBack = () => { const el = box(); if (el) setX(el, 0, false); resetZoom(0); busy = false; mode = null; lastTap = null; };
   const origStart = lightbox.start, origEnd = lightbox.end, origShow = lightbox.showImage;
-  lightbox.start = function () { const el = box(); if (el) setX(el, 0, false); busy = false; return origStart.apply(this, arguments); };
-  lightbox.end = function () { const el = box(); if (el) setX(el, 0, false); busy = false; return origEnd.apply(this, arguments); };
+  lightbox.start = function () { putBack(); resetPageZoom(); return origStart.apply(this, arguments); };
+  lightbox.end = function () { putBack(); return origEnd.apply(this, arguments); };
 
   // Swiped-in photo: start it off-screen on the opposite side and slide it to the center.
   let incomingFrom = 0, savedDurations = null;
   lightbox.showImage = function () {
+    resetZoom(0);
     const result = origShow.apply(this, arguments);
     if (savedDurations) { Object.assign(this.options, savedDurations); savedDurations = null; }
     const el = box();
@@ -627,49 +727,116 @@ lightbox.option({ wrapAround: true }); // swiping past the last photo loops to t
     });
   };
 
+  const onViewer = (e) => e.target.closest && e.target.closest("#lightbox, #lightboxOverlay");
+  const beginOne = (t) => {
+    mode = zoom.s > 1 ? "pan" : "swipe";
+    dragging = false;
+    startX = lastX = t.clientX; startY = lastY = t.clientY;
+    lastT = performance.now(); vx = vy = 0;
+    panFrom = { x: zoom.x, y: zoom.y };
+  };
+  const beginTwo = (a, b) => {
+    cancelAnimationFrame(frame);
+    if (mode === "swipe" && dragging) setX(box(), 0, true);
+    mode = "pinch"; lastTap = null;
+    const c = fromCenter((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, s: zoom.s,
+              wx: (c.x - zoom.x) / zoom.s, wy: (c.y - zoom.y) / zoom.s };
+  };
+
   document.addEventListener("touchstart", (e) => {
-    tracking = false;
-    if (busy || !e.target.closest("#lightbox, #lightboxOverlay") || e.touches.length > 1) return;
-    if (window.visualViewport && window.visualViewport.scale > 1.01) return; // zoomed in: let them pan
-    tracking = true; dragging = false;
-    startX = lastX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    lastT = performance.now(); velocity = 0;
+    if (!onViewer(e)) return;
+    if (busy) { mode = null; return; }
+    if (e.touches.length >= 2) beginTwo(e.touches[0], e.touches[1]);
+    else beginOne(e.touches[0]);
   }, { passive: true });
 
   document.addEventListener("touchmove", (e) => {
-    if (!tracking) return;
-    if (e.touches.length > 1) { tracking = false; const el = box(); if (el) setX(el, 0, true); return; }
+    if (!onViewer(e)) return;
+    if (e.cancelable) e.preventDefault(); // keep the page behind still
+    if (mode === "pinch" && e.touches.length >= 2) {
+      const [a, b] = e.touches;
+      const c = fromCenter((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+      let s = pinch.s * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d;
+      s = s > MAX_ZOOM ? MAX_ZOOM * Math.pow(s / MAX_ZOOM, 0.25) : s < 1 ? Math.pow(s, 0.4) : s;
+      const m = limits(s);
+      zoom.s = s;
+      zoom.x = band(c.x - pinch.wx * s, m.x);
+      zoom.y = band(c.y - pinch.wy * s, m.y);
+      pinch.c = c;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => drawZoom(0));
+      return;
+    }
+    if (mode !== "pan" && mode !== "swipe") return;
     const x = e.touches[0].clientX, y = e.touches[0].clientY;
     const dx = x - startX, dy = y - startY;
     if (!dragging) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (Math.abs(dy) > Math.abs(dx)) { tracking = false; return; } // vertical: ignore
+      if (mode === "swipe" && Math.abs(dy) > Math.abs(dx)) { mode = null; return; } // vertical: ignore
       dragging = true;
     }
-    e.preventDefault();
-    const now = performance.now();
-    velocity = (x - lastX) / Math.max(1, now - lastT);
-    lastX = x; lastT = now;
+    const now = performance.now(), dt = Math.max(1, now - lastT);
+    vx = (x - lastX) / dt; vy = (y - lastY) / dt;
+    lastX = x; lastY = y; lastT = now;
     cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => { const el = box(); if (el) setX(el, dx, false); });
+    if (mode === "pan") {
+      const m = limits(zoom.s);
+      zoom.x = band(panFrom.x + dx, m.x);
+      zoom.y = band(panFrom.y + dy, m.y);
+      frame = requestAnimationFrame(() => drawZoom(0));
+    } else {
+      frame = requestAnimationFrame(() => { const el = box(); if (el) setX(el, dx, false); });
+    }
   }, { passive: false });
 
-  const endDrag = (e) => {
-    if (!tracking) return;
-    tracking = false;
-    if (!dragging) return;
+  const endTouch = (e) => {
+    if (!onViewer(e) || !mode) return;
+    const t = e.changedTouches[0], was = mode;
+    if (was === "pinch") {
+      suppressClickUntil = performance.now() + 400;
+      if (e.touches.length >= 2) return;
+      cancelAnimationFrame(frame);
+      if (zoom.s > MAX_ZOOM) zoomTo(MAX_ZOOM, pinch.c, 260);
+      else settle(260);
+      // One finger still down: carry on moving the zoomed photo with it.
+      if (e.touches.length === 1 && zoom.s > 1) beginOne(e.touches[0]);
+      else mode = null;
+      return;
+    }
+    mode = null;
+    if (!dragging) {
+      // Double tap: zoom in there, or back out.
+      const now = performance.now();
+      if (e.type !== "touchend" || !e.target.closest(".lb-outerContainer")) { lastTap = null; return; }
+      if (lastTap && now - lastTap.t < 320 && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < 30) {
+        lastTap = null;
+        if (zoom.s > 1) resetZoom(300);
+        else zoomTo(TAP_ZOOM, fromCenter(t.clientX, t.clientY), 300);
+      } else lastTap = { t: now, x: t.clientX, y: t.clientY };
+      return;
+    }
     cancelAnimationFrame(frame);
+    lastTap = null;
     suppressClickUntil = performance.now() + 400;
     const el = box(); if (!el) return;
-    const dx = (e.changedTouches[0] ? e.changedTouches[0].clientX : lastX) - startX;
+    if (was === "pan") {
+      // Glide a little further, then stop at the photo's edge.
+      if (performance.now() - lastT < 80) { zoom.x += clamp(vx, -3, 3) * 140; zoom.y += clamp(vy, -3, 3) * 140; }
+      settle(420);
+      return;
+    }
+    const dx = t.clientX - startX;
     const far = Math.abs(dx) > window.innerWidth * 0.25;
-    const flick = Math.abs(dx) > 30 && Math.abs(velocity) > 0.4 && Math.sign(velocity) === Math.sign(dx);
+    const flick = Math.abs(dx) > 30 && Math.abs(vx) > 0.4 && Math.sign(vx) === Math.sign(dx);
     if (e.type === "touchend" && (far || flick)) goTo(dx < 0 ? 1 : -1, el);
     else setX(el, 0, true); // not far enough: snap back
   };
-  document.addEventListener("touchend", endDrag, { passive: true });
-  document.addEventListener("touchcancel", endDrag, { passive: true });
+  document.addEventListener("touchend", endTouch, { passive: true });
+  document.addEventListener("touchcancel", endTouch, { passive: true });
+  // iPhones also send their own pinch event, which would zoom the whole page.
+  document.addEventListener("gesturestart", (e) => { if (onViewer(e)) e.preventDefault(); });
+  window.addEventListener("resize", () => { if (zoom.s > 1) resetZoom(0); });
 
   // Stop the end of a swipe from counting as a tap (which could close the viewer).
   document.addEventListener("click", (e) => {
